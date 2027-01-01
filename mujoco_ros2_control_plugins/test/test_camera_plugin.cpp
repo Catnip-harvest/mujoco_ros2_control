@@ -361,6 +361,69 @@ TEST_F(CameraPluginTest, PolledCameraPublishesOncePerTrigger)
   plugin.cleanup();
 }
 
+// A trigger must render its own camera when a camera before it in the model is disabled.
+TEST_F(CameraPluginTest, TriggerRendersItsOwnCameraAfterDisabledCamera)
+{
+  load_model(R"(<?xml version="1.0"?>
+<mujoco model="disabled_then_polled">
+  <worldbody>
+    <body name="box" pos="0 0 0.1">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom type="box" size="0.05 0.05 0.05"/>
+    </body>
+    <camera name="disabled_cam" pos="0 -1 1" xyaxes="1 0 0 0 0.707 0.707"
+            fovy="60" resolution="64 48"/>
+    <camera name="poll_cam_1" pos="0 -1 1" xyaxes="1 0 0 0 0.707 0.707"
+            fovy="60" resolution="64 48"/>
+    <camera name="poll_cam_2" pos="0 1 1" xyaxes="-1 0 0 0 0.707 -0.707"
+            fovy="60" resolution="64 48"/>
+  </worldbody>
+</mujoco>
+)");
+  ASSERT_EQ(model_->ncam, 3);
+
+  const std::string param_prefix = "mujoco_plugins." + plugin_node_->get_sub_namespace() + ".";
+  plugin_node_->declare_parameter(param_prefix + "disabled_cam.policy", std::string("disabled"));
+  plugin_node_->declare_parameter(param_prefix + "poll_cam_1.policy", std::string("polled"));
+  plugin_node_->declare_parameter(param_prefix + "poll_cam_2.policy", std::string("polled"));
+
+  mujoco_ros2_control_plugins::CameraPlugin plugin;
+  EXPECT_TRUE(plugin.init(plugin_node_, model_, data_, []() { return 0; }));
+
+  std::atomic<int> image_count_1{ 0 };
+  std::atomic<int> image_count_2{ 0 };
+  auto image_sub_1 = node_->create_subscription<sensor_msgs::msg::Image>(
+      "/camera_plugin/poll_cam_1/color", 10, [&](sensor_msgs::msg::Image::ConstSharedPtr) { ++image_count_1; });
+  auto image_sub_2 = node_->create_subscription<sensor_msgs::msg::Image>(
+      "/camera_plugin/poll_cam_2/color", 10, [&](sensor_msgs::msg::Image::ConstSharedPtr) { ++image_count_2; });
+
+  wait_for_rendering(plugin);
+  wait_for_subscriber_match(image_sub_1, image_sub_2);
+
+  auto wait_for_images = [&](const int expected_total) {
+    const auto deadline = std::chrono::steady_clock::now() + WAIT_TIMEOUT;
+    while (image_count_1.load() + image_count_2.load() < expected_total && std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(POLL_INTERVAL);
+    }
+  };
+
+  ASSERT_TRUE(call_trigger("/camera_plugin/poll_cam_1/trigger"));
+  plugin.trigger_update();
+  wait_for_images(1);
+  EXPECT_EQ(image_count_1.load(), 1);
+  EXPECT_EQ(image_count_2.load(), 0);
+
+  ASSERT_TRUE(call_trigger("/camera_plugin/poll_cam_2/trigger"));
+  plugin.trigger_update();
+  wait_for_images(2);
+  EXPECT_EQ(image_count_1.load(), 1);
+  EXPECT_EQ(image_count_2.load(), 1);
+
+  plugin.cleanup();
+}
+
 int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

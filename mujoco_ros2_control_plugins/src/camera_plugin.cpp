@@ -256,10 +256,12 @@ bool CameraPlugin::register_cameras()
     camera.depth_image_pub = node_->create_publisher<sensor_msgs::msg::Image>(camera.depth_topic, 1);
     if (camera.policy == CameraPolicy::POLLED)
     {
+      // Disabled cameras are not stored, so the position in cameras_ can differ from the MuJoCo camera id.
+      const auto camera_idx = static_cast<int>(cameras_.size());
       camera.trigger_service = node_->create_service<std_srvs::srv::Trigger>(
-          camera.trigger_service_name, [this, i](const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
-                                                 std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
-            this->handle_trigger(request, response, i);
+          camera.trigger_service_name, [this, camera_idx](const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+                                                          std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+            this->handle_trigger(request, response, camera_idx);
           });
     }
     // Setup containers for color image data
