@@ -22,6 +22,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 #include <mujoco/mujoco.h>
@@ -250,6 +251,83 @@ TEST_F(CameraPluginTest, InitAndPublish)
   ASSERT_TRUE(received_depth);
   ASSERT_TRUE(received_info);
   ASSERT_TRUE(received_expected_frame_id);
+
+  plugin.cleanup();
+}
+
+// The published camera info must describe the image that MuJoCo renders, also for a camera with its own intrinsics.
+TEST_F(CameraPluginTest, CameraInfoMatchesRenderedFrustum)
+{
+  load_model(R"(<?xml version="1.0"?>
+<mujoco model="camera_with_intrinsics">
+  <worldbody>
+    <body name="box" pos="0 0 0.1">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom type="box" size="0.05 0.05 0.05"/>
+    </body>
+    <camera name="test_cam" pos="0 -1 1" xyaxes="1 0 0 0 0.707 0.707" resolution="64 48"
+            sensorsize="0.0064 0.0048" focalpixel="60 58" principalpixel="2 -1"/>
+  </worldbody>
+</mujoco>
+)");
+  ASSERT_EQ(model_->ncam, 1);
+
+  // Frustum of the OpenGL camera at the near plane, as set up by MuJoCo.
+  mjvCamera cam;
+  mjv_defaultCamera(&cam);
+  cam.type = mjCAMERA_FIXED;
+  cam.fixedcamid = 0;
+  mjvOption opt;
+  mjv_defaultOption(&opt);
+  mjvScene scene;
+  mjv_defaultScene(&scene);
+  mjv_makeScene(model_, &scene, 100);
+  mj_forward(model_, data_);
+  mjv_updateScene(model_, data_, &opt, nullptr, &cam, mjCAT_ALL, &scene);
+  const mjvGLCamera gl_cam = scene.camera[0];
+  mjv_freeScene(&scene);
+  const double width = 2.0 * static_cast<double>(gl_cam.frustum_width);
+  const double height = static_cast<double>(gl_cam.frustum_top - gl_cam.frustum_bottom);
+  ASSERT_GT(width, 0.0);
+  const double near = static_cast<double>(gl_cam.frustum_near);
+
+  mujoco_ros2_control_plugins::CameraPlugin plugin;
+  EXPECT_TRUE(plugin.init(plugin_node_, model_, data_, []() { return 0; }));
+  wait_for_rendering(plugin);
+
+  std::mutex info_mutex;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr info;
+  auto info_sub = node_->create_subscription<sensor_msgs::msg::CameraInfo>(
+      "/camera_plugin/test_cam/camera_info", 1, [&](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(info_mutex);
+        info = msg;
+      });
+  wait_for_subscriber_match(info_sub);
+
+  auto received = [&]() {
+    std::lock_guard<std::mutex> lock(info_mutex);
+    return info;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + WAIT_TIMEOUT;
+  while (!received() && std::chrono::steady_clock::now() < deadline)
+  {
+    plugin.trigger_update();
+    std::this_thread::sleep_for(POLL_INTERVAL);
+  }
+  const auto msg = received();
+  ASSERT_TRUE(msg);
+
+  constexpr double TOLERANCE = 1e-3;
+  EXPECT_NEAR(msg->k[0], near / width * 64.0, TOLERANCE);
+  EXPECT_NEAR(msg->k[4], near / height * 48.0, TOLERANCE);
+  EXPECT_NEAR(msg->k[2], (0.5 - static_cast<double>(gl_cam.frustum_center) / width) * 64.0, TOLERANCE);
+  EXPECT_NEAR(msg->k[5], static_cast<double>(gl_cam.frustum_top) / height * 48.0, TOLERANCE);
+  // Without rectification the projection matrix holds the same values.
+  EXPECT_DOUBLE_EQ(msg->p[0], msg->k[0]);
+  EXPECT_DOUBLE_EQ(msg->p[2], msg->k[2]);
+  EXPECT_DOUBLE_EQ(msg->p[5], msg->k[4]);
+  EXPECT_DOUBLE_EQ(msg->p[6], msg->k[5]);
 
   plugin.cleanup();
 }

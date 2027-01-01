@@ -292,11 +292,28 @@ bool CameraPlugin::register_cameras()
     camera.camera_info.p.fill(0.0);
     camera.camera_info.d.resize(5, 0.0);
 
-    double focal_scaling = (1.0 / std::tan((cam_fovy * M_PI / 180.0) / 2.0)) * camera.height / 2.0;
-    camera.camera_info.k[0] = camera.camera_info.p[0] = focal_scaling;
-    camera.camera_info.k[2] = camera.camera_info.p[2] = static_cast<double>(camera.width) / 2.0;
-    camera.camera_info.k[4] = camera.camera_info.p[5] = focal_scaling;
-    camera.camera_info.k[5] = camera.camera_info.p[6] = static_cast<double>(camera.height) / 2.0;
+    double fx = (1.0 / std::tan((cam_fovy * M_PI / 180.0) / 2.0)) * camera.height / 2.0;
+    double fy = fx;
+    double cx = static_cast<double>(camera.width) / 2.0;
+    double cy = static_cast<double>(camera.height) / 2.0;
+
+    // With a sensorsize MuJoCo ignores fovy and renders with the focal length and principal point of the camera.
+    const float* sensor_size = mj_model_->cam_sensorsize + 2 * i;
+    if (sensor_size[0] > 0.0f && sensor_size[1] > 0.0f)
+    {
+      const float* intrinsic = mj_model_->cam_intrinsic + 4 * i;
+      const double pixels_per_length_x = static_cast<double>(camera.width) / static_cast<double>(sensor_size[0]);
+      const double pixels_per_length_y = static_cast<double>(camera.height) / static_cast<double>(sensor_size[1]);
+      fx = static_cast<double>(intrinsic[0]) * pixels_per_length_x;
+      fy = static_cast<double>(intrinsic[1]) * pixels_per_length_y;
+      // MuJoCo's principal point is the offset of the image center from the optical axis.
+      cx -= static_cast<double>(intrinsic[2]) * pixels_per_length_x;
+      cy -= static_cast<double>(intrinsic[3]) * pixels_per_length_y;
+    }
+    camera.camera_info.k[0] = camera.camera_info.p[0] = fx;
+    camera.camera_info.k[2] = camera.camera_info.p[2] = cx;
+    camera.camera_info.k[4] = camera.camera_info.p[5] = fy;
+    camera.camera_info.k[5] = camera.camera_info.p[6] = cy;
     camera.camera_info.k[8] = camera.camera_info.p[10] = 1.0;
 
     // Add to list of cameras
